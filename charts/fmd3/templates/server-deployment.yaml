@@ -7,6 +7,14 @@ metadata:
     app.kubernetes.io/component: server
 spec:
   replicas: {{ .Values.server.replicaCount }}
+  {{- $serverHasRWO := or (and .Values.persistence.data.enabled (eq .Values.persistence.data.accessMode "ReadWriteOnce")) (and .Values.persistence.downloads.enabled (eq .Values.persistence.downloads.accessMode "ReadWriteOnce")) }}
+  {{- if .Values.server.strategy }}
+  strategy:
+    {{- toYaml .Values.server.strategy | nindent 4 }}
+  {{- else if $serverHasRWO }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "fmd3.selectorLabels" . | nindent 6 }}
@@ -101,3 +109,15 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "fmd3.fullname" . }}-downloads
         {{- end }}
+      {{- with (.Values.server.nodeSelector | default .Values.nodeSelector) }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (.Values.server.affinity | default .Values.affinity) }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (.Values.server.tolerations | default .Values.tolerations) }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
