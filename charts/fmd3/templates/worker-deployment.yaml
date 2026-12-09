@@ -8,6 +8,14 @@ metadata:
     app.kubernetes.io/component: worker
 spec:
   replicas: {{ .Values.worker.replicaCount }}
+  {{- $workerHasRWO := and .Values.persistence.downloads.enabled (eq .Values.persistence.downloads.accessMode "ReadWriteOnce") }}
+  {{- if .Values.worker.strategy }}
+  strategy:
+    {{- toYaml .Values.worker.strategy | nindent 4 }}
+  {{- else if $workerHasRWO }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "fmd3.selectorLabels" . | nindent 6 }}
@@ -54,4 +62,16 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "fmd3.fullname" . }}-downloads
         {{- end }}
+      {{- with (.Values.worker.nodeSelector | default .Values.nodeSelector) }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (.Values.worker.affinity | default .Values.affinity) }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (.Values.worker.tolerations | default .Values.tolerations) }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 {{- end }}

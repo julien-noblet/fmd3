@@ -10,8 +10,14 @@ image:
 
 server:
   replicaCount: 1
+  # Deployment strategy. Defaults to Recreate when RWO persistence is enabled,
+  # or RollingUpdate otherwise.
+  strategy: {}
   port: 8088
   basePath: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   resources:
     limits:
       cpu: "1000m"
@@ -35,6 +41,9 @@ server:
 worker:
   enabled: true
   replicaCount: 2
+  # Deployment strategy. Defaults to Recreate when downloads RWO persistence is enabled,
+  # or RollingUpdate otherwise.
+  strategy: {}
   concurrency: 2
   # Shared internal authentication token for server <-> worker callbacks.
   # Either reference an existing Secret, set internalToken explicitly,
@@ -51,6 +60,9 @@ worker:
       memory: "512Mi"
   env:
     RUST_LOG: "info"
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 
 nats:
   enabled: true
@@ -64,6 +76,9 @@ nats:
     storage: "2Gi"
   # Set custom URL if connecting to an external NATS cluster
   customUrl: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 
 persistence:
   data:
@@ -108,3 +123,8 @@ admin:
   # Or provide values directly (creates a secret if existingSecret is empty):
   username: ""
   password: ""
+
+# Default scheduling constraints applied to all pods (can be overridden per component)
+nodeSelector: {}
+tolerations: []
+affinity: {}
