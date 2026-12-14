@@ -2425,6 +2425,24 @@ async fn internal_task_progress(
 ) -> Result<Json<serde_json::Value>, (axum::http::StatusCode, String)> {
     verify_worker_token(&headers, &state.internal_worker_token)?;
 
+    match state.db.get_download_status_and_retry(&req.task_id).await {
+        Ok(None) => {
+            return Ok(Json(serde_json::json!({
+                "success": true,
+                "skip": true,
+                "reason": "not_found",
+            })));
+        }
+        Ok(Some((status, _, _))) if status == "Completed" => {
+            return Ok(Json(serde_json::json!({
+                "success": true,
+                "skip": true,
+                "reason": "already_completed",
+            })));
+        }
+        _ => {}
+    }
+
     let _ = state
         .db
         .update_download_progress_full(
@@ -2478,6 +2496,16 @@ async fn internal_task_complete(
             }),
         });
     } else {
+        if let Ok(Some((status, _, _))) = state.db.get_download_status_and_retry(&req.task_id).await
+        {
+            if status == "Completed" {
+                return Ok(Json(serde_json::json!({
+                    "success": true,
+                    "skip": true,
+                    "reason": "already_completed",
+                })));
+            }
+        }
         let _ = state
             .db
             .mark_download_failed(
