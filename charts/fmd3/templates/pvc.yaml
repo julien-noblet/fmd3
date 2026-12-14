@@ -1,4 +1,4 @@
-{{- if .Values.persistence.data.enabled }}
+{{- if and .Values.persistence.data.enabled (not .Values.persistence.data.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -15,8 +15,8 @@ spec:
     requests:
       storage: {{ .Values.persistence.data.size | quote }}
 {{- end }}
+{{- if and .Values.persistence.downloads.enabled (not .Values.persistence.downloads.existingClaim) }}
 ---
-{{- if .Values.persistence.downloads.enabled }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -32,4 +32,23 @@ spec:
   resources:
     requests:
       storage: {{ .Values.persistence.downloads.size | quote }}
+{{- end }}
+{{- if and .Values.postgres.enabled .Values.postgres.persistence.enabled (not .Values.postgres.persistence.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "fmd3.fullname" . }}-postgres
+  labels:
+    {{- include "fmd3.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  accessModes:
+    - {{ .Values.postgres.persistence.accessMode }}
+  {{- if .Values.postgres.persistence.storageClass }}
+  storageClassName: {{ .Values.postgres.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.postgres.persistence.size | quote }}
 {{- end }}
