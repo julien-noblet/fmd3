@@ -49,18 +49,25 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.worker.existingSecret | default (printf "%s-worker" (include "fmd3.fullname" .)) }}
                   key: {{ .Values.worker.secretKey | default "internal-token" }}
+          {{- with .Values.worker.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
           volumeMounts:
             {{- if .Values.persistence.downloads.enabled }}
             - name: downloads
               mountPath: {{ .Values.persistence.downloads.mountPath }}
+              {{- if .Values.persistence.downloads.subPath }}
+              subPath: {{ .Values.persistence.downloads.subPath | quote }}
+              {{- end }}
             {{- end }}
       volumes:
         {{- if .Values.persistence.downloads.enabled }}
         - name: downloads
           persistentVolumeClaim:
-            claimName: {{ include "fmd3.fullname" . }}-downloads
+            claimName: {{ .Values.persistence.downloads.existingClaim | default (printf "%s-downloads" (include "fmd3.fullname" .)) }}
         {{- end }}
       {{- with (.Values.worker.priorityClassName | default .Values.priorityClassName) }}
       priorityClassName: {{ . | quote }}

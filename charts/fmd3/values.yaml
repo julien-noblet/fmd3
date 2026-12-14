@@ -39,6 +39,12 @@ server:
     # FMD_MIN_DELAY_MS: "1000"
     # FMD_CHECK_INTERVAL_HOURS: "1"
     # FMD_CATALOG_RESYNC_DAYS: "7"
+  # Optional Secret reference for FMD_DATABASE_URL (e.g. SealedSecret)
+  database:
+    existingSecret: ""
+    secretKey: "database-url"
+  # Optional envFrom entries (e.g. secretRef / configMapRef) injected into server container
+  envFrom: []
 
 worker:
   enabled: true
@@ -62,6 +68,8 @@ worker:
       memory: "512Mi"
   env:
     RUST_LOG: "info"
+  # Optional envFrom entries (e.g. secretRef / configMapRef) injected into worker container
+  envFrom: []
   priorityClassName: ""
   nodeSelector: {}
   tolerations: []
@@ -92,15 +100,55 @@ nats:
   tolerations: []
   affinity: {}
 
+postgres:
+  enabled: false
+  image:
+    repository: postgres
+    tag: "17-alpine"
+    digest: ""
+    pullPolicy: IfNotPresent
+  port: 5432
+  database: fmd3
+  username: fmd3
+  # Either reference an existing Secret (e.g. SealedSecret) for POSTGRES_PASSWORD,
+  # set password directly, or leave both empty to auto-generate a cluster-local Secret.
+  existingSecret: ""
+  passwordSecretKey: "postgres-password"
+  password: ""
+  # Optional envFrom entries (e.g. secretRef / configMapRef) injected into postgres container
+  envFrom: []
+  persistence:
+    enabled: true
+    existingClaim: ""
+    subPath: ""
+    storageClass: ""
+    accessMode: ReadWriteOnce
+    size: 10Gi
+  resources:
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+  priorityClassName: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 persistence:
   data:
     enabled: true
+    existingClaim: ""
+    subPath: ""
     storageClass: ""
     accessMode: ReadWriteOnce
     size: 5Gi
     mountPath: /app/data
   downloads:
     enabled: true
+    existingClaim: ""
+    subPath: ""
     storageClass: ""
     # RWX is required so both server and workers can access the shared download archive directory
     accessMode: ReadWriteMany

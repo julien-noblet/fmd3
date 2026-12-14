@@ -48,9 +48,23 @@ spec:
             - name: FMD_SFW_MODE
               value: {{ .Values.server.env.FMD_SFW_MODE | quote }}
             {{- end }}
-            {{- if and (not (kindIs "invalid" .Values.server.env.FMD_DATABASE_URL)) (ne (printf "%v" .Values.server.env.FMD_DATABASE_URL) "") }}
+            {{- if .Values.server.database.existingSecret }}
+            - name: FMD_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.server.database.existingSecret }}
+                  key: {{ .Values.server.database.secretKey | default "database-url" }}
+            {{- else if and (not (kindIs "invalid" .Values.server.env.FMD_DATABASE_URL)) (ne (printf "%v" .Values.server.env.FMD_DATABASE_URL) "") }}
             - name: FMD_DATABASE_URL
               value: {{ .Values.server.env.FMD_DATABASE_URL | quote }}
+            {{- else if .Values.postgres.enabled }}
+            - name: FMD_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.existingSecret | default (printf "%s-postgres" (include "fmd3.fullname" .)) }}
+                  key: {{ .Values.postgres.passwordSecretKey | default "postgres-password" }}
+            - name: FMD_DATABASE_URL
+              value: {{ printf "postgres://%s:$(FMD_PG_PASSWORD)@%s-postgres:%d/%s" .Values.postgres.username (include "fmd3.fullname" .) (int .Values.postgres.port) .Values.postgres.database | quote }}
             {{- end }}
             {{- if and (not (kindIs "invalid" .Values.server.env.FMD_MIN_DELAY_MS)) (ne (printf "%v" .Values.server.env.FMD_MIN_DELAY_MS) "") }}
             - name: FMD_MIN_DELAY_MS
@@ -87,27 +101,37 @@ spec:
                   name: {{ .Values.admin.existingSecret | default (printf "%s-admin" (include "fmd3.fullname" .)) }}
                   key: {{ .Values.admin.passwordSecretKey | default "admin-password" }}
             {{- end }}
+          {{- with .Values.server.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           resources:
             {{- toYaml .Values.server.resources | nindent 12 }}
           volumeMounts:
             {{- if .Values.persistence.data.enabled }}
             - name: data
               mountPath: {{ .Values.persistence.data.mountPath }}
+              {{- if .Values.persistence.data.subPath }}
+              subPath: {{ .Values.persistence.data.subPath | quote }}
+              {{- end }}
             {{- end }}
             {{- if .Values.persistence.downloads.enabled }}
             - name: downloads
               mountPath: {{ .Values.persistence.downloads.mountPath }}
+              {{- if .Values.persistence.downloads.subPath }}
+              subPath: {{ .Values.persistence.downloads.subPath | quote }}
+              {{- end }}
             {{- end }}
       volumes:
         {{- if .Values.persistence.data.enabled }}
         - name: data
           persistentVolumeClaim:
-            claimName: {{ include "fmd3.fullname" . }}-data
+            claimName: {{ .Values.persistence.data.existingClaim | default (printf "%s-data" (include "fmd3.fullname" .)) }}
         {{- end }}
         {{- if .Values.persistence.downloads.enabled }}
         - name: downloads
           persistentVolumeClaim:
-            claimName: {{ include "fmd3.fullname" . }}-downloads
+            claimName: {{ .Values.persistence.downloads.existingClaim | default (printf "%s-downloads" (include "fmd3.fullname" .)) }}
         {{- end }}
       {{- with (.Values.server.priorityClassName | default .Values.priorityClassName) }}
       priorityClassName: {{ . | quote }}
