@@ -770,3 +770,93 @@ end
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn internal_task_callbacks_skip_already_completed_and_missing_tasks() {
+    let db = Database::new_in_memory().await.unwrap();
+    let (base_url, handle) = spawn_test_server(db.clone(), vec![]).await;
+    let client = reqwest::Client::new();
+
+    db.queue_download(
+        "dl-idempotent",
+        "One Piece",
+        "Ch 1",
+        "https://example.com/1",
+        "mock-lua",
+        "CBZ",
+        3,
+    )
+    .await
+    .unwrap();
+    db.update_download_progress_full("dl-idempotent", "Downloading", 5, Some(5), None)
+        .await
+        .unwrap();
+    db.mark_download_completed_full("dl-idempotent")
+        .await
+        .unwrap();
+
+    let progress_res: serde_json::Value = client
+        .post(format!("{base_url}/api/internal/tasks/progress"))
+        .header("X-FMD-Internal-Token", "test-internal-token")
+        .json(&serde_json::json!({
+            "task_id": "dl-idempotent",
+            "status": "Downloading",
+            "downloaded_pages": 0,
+            "total_pages": null,
+            "message": null
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(progress_res["skip"], true);
+    assert_eq!(progress_res["reason"], "already_completed");
+
+    let fail_res: serde_json::Value = client
+        .post(format!("{base_url}/api/internal/tasks/complete"))
+        .header("X-FMD-Internal-Token", "test-internal-token")
+        .json(&serde_json::json!({
+            "task_id": "dl-idempotent",
+            "success": false,
+            "error_message": "late failure",
+            "saved_path": null
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fail_res["skip"], true);
+    assert_eq!(fail_res["reason"], "already_completed");
+
+    let (status, _, _) = db
+        .get_download_status_and_retry("dl-idempotent")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, "Completed");
+
+    let missing_res: serde_json::Value = client
+        .post(format!("{base_url}/api/internal/tasks/progress"))
+        .header("X-FMD-Internal-Token", "test-internal-token")
+        .json(&serde_json::json!({
+            "task_id": "dl-does-not-exist",
+            "status": "Downloading",
+            "downloaded_pages": 0,
+            "total_pages": null,
+            "message": null
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(missing_res["skip"], true);
+    assert_eq!(missing_res["reason"], "not_found");
+
+    handle.abort();
+}

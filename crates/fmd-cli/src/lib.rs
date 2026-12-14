@@ -825,10 +825,41 @@ pub async fn run_cli(cli: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+const WORKER_ACK_WAIT: Duration = Duration::from_secs(120);
+const WORKER_MAX_DELIVER: i64 = 5;
+const WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+const WORKER_FETCH_EXPIRES: Duration = Duration::from_secs(5);
+
+async fn ensure_worker_consumer(
+    stream: &async_nats::jetstream::stream::Stream,
+) -> anyhow::Result<
+    async_nats::jetstream::consumer::Consumer<async_nats::jetstream::consumer::pull::Config>,
+> {
+    let config = async_nats::jetstream::consumer::pull::Config {
+        durable_name: Some(fmd_core::CONSUMER_GROUP.to_string()),
+        ack_wait: WORKER_ACK_WAIT,
+        max_deliver: WORKER_MAX_DELIVER,
+        ..Default::default()
+    };
+
+    match stream.create_consumer(config.clone()).await {
+        Ok(consumer) => Ok(consumer),
+        Err(err) => {
+            tracing::warn!(
+                "Failed to create/update NATS consumer '{}' ({}); recreating consumer",
+                fmd_core::CONSUMER_GROUP,
+                err
+            );
+            let _ = stream.delete_consumer(fmd_core::CONSUMER_GROUP).await;
+            Ok(stream.create_consumer(config).await?)
+        }
+    }
+}
+
 pub async fn run_worker(
     nats_url: String,
     server_url: String,
-    _concurrency: usize,
+    concurrency: usize,
     modules_dir: PathBuf,
     downloads_dir: PathBuf,
     internal_token: String,
@@ -837,6 +868,7 @@ pub async fn run_worker(
     if internal_token.is_empty() {
         anyhow::bail!("FMD_INTERNAL_TOKEN / --internal-token cannot be empty");
     }
+    let concurrency = concurrency.max(1);
     tracing::info!("Connecting to NATS at {}...", nats_url);
     let client = async_nats::connect(&nats_url).await?;
     let js = async_nats::jetstream::new(client);
@@ -850,20 +882,15 @@ pub async fn run_worker(
         })
         .await?;
 
-    let consumer = stream
-        .get_or_create_consumer(
-            fmd_core::CONSUMER_GROUP,
-            async_nats::jetstream::consumer::pull::Config {
-                durable_name: Some(fmd_core::CONSUMER_GROUP.to_string()),
-                ..Default::default()
-            },
-        )
-        .await?;
+    let consumer = ensure_worker_consumer(&stream).await?;
 
     tracing::info!(
-        "Worker connected to NATS stream '{}', consumer group '{}'. Server API: {}",
+        "Worker connected to NATS stream '{}', consumer group '{}' (concurrency={}, ack_wait={}s, max_deliver={}). Server API: {}",
         fmd_core::STREAM_NAME,
         fmd_core::CONSUMER_GROUP,
+        concurrency,
+        WORKER_ACK_WAIT.as_secs(),
+        WORKER_MAX_DELIVER,
         server_url
     );
 
@@ -878,50 +905,96 @@ pub async fn run_worker(
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()?;
-
-    let mut messages = consumer.messages().await?;
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
 
     tracing::info!("Waiting for tasks from NATS JetStream...");
-    while let Some(msg_res) = messages.next().await {
-        match msg_res {
-            Ok(msg) => {
-                let task: fmd_core::TaskMessage = match serde_json::from_slice(&msg.payload) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        tracing::error!("Failed to parse task JSON: {}", e);
-                        let _ = msg.ack().await;
-                        continue;
-                    }
-                };
-
-                let res = process_worker_task(
-                    task,
-                    &http_client,
-                    &server_url,
-                    engine.clone(),
-                    modules.clone(),
-                    &modules_dir,
-                    &downloads_dir,
-                    &internal_token,
-                )
-                .await;
-
-                if let Err(e) = res {
-                    tracing::error!("Error executing worker task: {}", e);
-                }
-
-                if let Err(e) = msg.ack().await {
-                    tracing::warn!("Failed to ack message to NATS: {}", e);
-                }
-            }
+    loop {
+        let permit = semaphore.clone().acquire_owned().await?;
+        let mut batch = match consumer
+            .fetch()
+            .max_messages(1)
+            .expires(WORKER_FETCH_EXPIRES)
+            .messages()
+            .await
+        {
+            Ok(b) => b,
             Err(e) => {
-                tracing::error!("NATS message error: {}", e);
+                tracing::error!("NATS fetch error: {}", e);
+                drop(permit);
                 tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+        };
+
+        match batch.next().await {
+            Some(Ok(msg)) => {
+                let http_client = http_client.clone();
+                let server_url = server_url.clone();
+                let engine = engine.clone();
+                let modules = modules.clone();
+                let modules_dir = modules_dir.clone();
+                let downloads_dir = downloads_dir.clone();
+                let internal_token = internal_token.clone();
+
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let task: fmd_core::TaskMessage = match serde_json::from_slice(&msg.payload) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            tracing::error!("Failed to parse task JSON: {}", e);
+                            let _ = msg.ack().await;
+                            return;
+                        }
+                    };
+
+                    let task_fut = process_worker_task(
+                        task,
+                        &http_client,
+                        &server_url,
+                        engine,
+                        modules,
+                        &modules_dir,
+                        &downloads_dir,
+                        &internal_token,
+                    );
+                    tokio::pin!(task_fut);
+
+                    let mut heartbeat = tokio::time::interval(WORKER_HEARTBEAT_INTERVAL);
+                    heartbeat.tick().await;
+
+                    let res = loop {
+                        tokio::select! {
+                            res = &mut task_fut => break res,
+                            _ = heartbeat.tick() => {
+                                if let Err(e) = msg
+                                    .ack_with(async_nats::jetstream::AckKind::Progress)
+                                    .await
+                                {
+                                    tracing::warn!("Failed to send NATS progress heartbeat: {}", e);
+                                }
+                            }
+                        }
+                    };
+
+                    if let Err(e) = res {
+                        tracing::error!("Error executing worker task: {}", e);
+                    }
+
+                    if let Err(e) = msg.ack().await {
+                        tracing::warn!("Failed to ack message to NATS: {}", e);
+                    }
+                });
+            }
+            Some(Err(e)) => {
+                tracing::error!("NATS message error: {}", e);
+                drop(permit);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            None => {
+                drop(permit);
             }
         }
     }
-
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -981,7 +1054,7 @@ pub async fn process_worker_task_with_retry_delay(
                 format
             );
 
-            let _ = http_client
+            let progress_resp = http_client
                 .post(format!("{}/api/internal/tasks/progress", server_url))
                 .header("X-FMD-Internal-Token", internal_token)
                 .json(&fmd_core::TaskProgressUpdate {
@@ -993,6 +1066,19 @@ pub async fn process_worker_task_with_retry_delay(
                 })
                 .send()
                 .await;
+
+            if let Ok(resp) = progress_resp {
+                if let Ok(body) = resp.json::<serde_json::Value>().await {
+                    if body.get("skip").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        let reason = body
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("already_handled");
+                        tracing::info!("Worker skipping [{}] ({})", download_id, reason);
+                        return Ok(());
+                    }
+                }
+            }
 
             let module = modules
                 .iter()
@@ -1741,6 +1827,59 @@ end
             &fail_base,
             engine,
             mods,
+            modules_dir.path(),
+            downloads_dir.path(),
+            "worker-secret",
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn process_worker_task_skips_when_server_reports_already_completed() {
+        let server = MockServer::start().await;
+        let base = server.uri();
+
+        Mock::given(method("POST"))
+            .and(path("/api/internal/tasks/progress"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true,
+                "skip": true,
+                "reason": "already_completed"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        // If the worker did not skip, it would call /api/internal/tasks/complete for missing module
+        Mock::given(method("POST"))
+            .and(path("/api/internal/tasks/complete"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let modules_dir = tempfile::tempdir().unwrap();
+        let downloads_dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(tokio::sync::Mutex::new(LuaModuleEngine::new().unwrap()));
+        let http_client = reqwest::Client::new();
+
+        process_worker_task_with_retry_delay(
+            fmd_core::TaskMessage::new_download(
+                "dl-already-done".into(),
+                "Manga".into(),
+                "Ch 1".into(),
+                "https://example.com/1".into(),
+                "does-not-exist".into(),
+                "cbz".into(),
+                0,
+                3,
+            ),
+            &http_client,
+            &base,
+            engine,
+            Arc::new(vec![]),
             modules_dir.path(),
             downloads_dir.path(),
             "worker-secret",

@@ -2593,7 +2593,7 @@ impl Database {
     pub async fn mark_download_failed(&self, id: &str, error_message: &str) -> Result<()> {
         db_execute!(
             self,
-            "UPDATE downloads SET status = 'Failed', error_message = ?1 WHERE id = ?2",
+            "UPDATE downloads SET status = 'Failed', error_message = ?1 WHERE id = ?2 AND status != 'Completed'",
             error_message,
             id,
         )?;
@@ -2889,7 +2889,7 @@ impl Database {
     ) -> Result<()> {
         db_execute!(
             self,
-            "UPDATE downloads SET status = ?1, downloaded_pages = ?2, total_pages = COALESCE(?3, total_pages), error_message = ?4 WHERE id = ?5",
+            "UPDATE downloads SET status = ?1, downloaded_pages = ?2, total_pages = COALESCE(?3, total_pages), error_message = ?4 WHERE id = ?5 AND status != 'Completed'",
             status,
             downloaded_pages,
             total_pages,
@@ -3181,5 +3181,41 @@ mod tests {
             Database::resolve_url(Some("postgres://pg/fmd"), "data/fmd.db"),
             "postgres://pg/fmd"
         );
+    }
+
+    #[tokio::test]
+    async fn test_completed_download_cannot_be_overwritten_by_progress_or_failure() {
+        let db = Database::new(":memory:").await.unwrap();
+        db.queue_download(
+            "dl-done",
+            "One Piece",
+            "Ch 1",
+            "https://example.com/1",
+            "mod1",
+            "cbz",
+            3,
+        )
+        .await
+        .unwrap();
+        db.update_download_progress_full("dl-done", "Downloading", 0, Some(10), None)
+            .await
+            .unwrap();
+        db.mark_download_completed_full("dl-done").await.unwrap();
+
+        // Simulate duplicate NATS redelivery trying to reset status back to Downloading or Failed
+        db.update_download_progress_full("dl-done", "Downloading", 0, None, None)
+            .await
+            .unwrap();
+        db.mark_download_failed("dl-done", "stale error")
+            .await
+            .unwrap();
+
+        let (status, _, err) = db
+            .get_download_status_and_retry("dl-done")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, "Completed");
+        assert!(err.is_none());
     }
 }
