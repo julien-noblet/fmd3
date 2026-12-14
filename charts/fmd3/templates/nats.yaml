@@ -22,19 +22,26 @@ spec:
     spec:
       containers:
         - name: nats
-          image: "{{ .Values.nats.image.repository }}:{{ .Values.nats.image.tag }}"
+          image: "{{ .Values.nats.image.repository }}:{{ .Values.nats.image.tag }}{{ if .Values.nats.image.digest }}@{{ .Values.nats.image.digest }}{{ end }}"
           imagePullPolicy: {{ .Values.nats.image.pullPolicy }}
           args: ["-js", "-sd", "/data"]
           ports:
             - name: nats
               containerPort: {{ .Values.nats.port }}
               protocol: TCP
+          {{- with .Values.nats.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: nats-data
               mountPath: /data
       volumes:
         - name: nats-data
           emptyDir: {}
+      {{- with (.Values.nats.priorityClassName | default .Values.priorityClassName) }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
       {{- with (.Values.nats.nodeSelector | default .Values.nodeSelector) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

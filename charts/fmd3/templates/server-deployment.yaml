@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
         - name: fmd3-server
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["fmd"]
           args: ["serve", "--bind", "0.0.0.0:{{ .Values.server.port }}"]
@@ -109,6 +109,9 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "fmd3.fullname" . }}-downloads
         {{- end }}
+      {{- with (.Values.server.priorityClassName | default .Values.priorityClassName) }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
       {{- with (.Values.server.nodeSelector | default .Values.nodeSelector) }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
