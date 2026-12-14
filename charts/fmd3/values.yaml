@@ -6,7 +6,8 @@ global:
 image:
   repository: ghcr.io/fmd-project-team/fmd3
   pullPolicy: IfNotPresent
-  tag: "latest"
+  tag: "0.1.0"
+  digest: ""
 
 server:
   replicaCount: 1
@@ -15,6 +16,7 @@ server:
   strategy: {}
   port: 8088
   basePath: ""
+  priorityClassName: ""
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -60,6 +62,7 @@ worker:
       memory: "512Mi"
   env:
     RUST_LOG: "info"
+  priorityClassName: ""
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -68,7 +71,8 @@ nats:
   enabled: true
   image:
     repository: nats
-    tag: alpine
+    tag: "2.15.3-alpine"
+    digest: ""
     pullPolicy: IfNotPresent
   port: 4222
   jetstream:
@@ -76,6 +80,14 @@ nats:
     storage: "2Gi"
   # Set custom URL if connecting to an external NATS cluster
   customUrl: ""
+  resources:
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+  priorityClassName: ""
   nodeSelector: {}
   tolerations: []
   affinity: {}
@@ -124,7 +136,27 @@ admin:
   username: ""
   password: ""
 
+networkPolicy:
+  enabled: false
+  defaultDenyIngress: true
+  allowTraefik:
+    enabled: true
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
+  allowPrometheus:
+    enabled: true
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: monitoring
+    podSelector: {}
+  extraIngress: []
+
 # Default scheduling constraints applied to all pods (can be overridden per component)
+priorityClassName: ""
 nodeSelector: {}
 tolerations: []
 affinity: {}

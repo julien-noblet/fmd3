@@ -109,6 +109,7 @@
       helm template fmd3 charts/fmd3 >/dev/null
       helm template fmd3 charts/fmd3 --set worker.enabled=true --set nats.enabled=true >/dev/null
       helm template fmd3 charts/fmd3 --set server.env.FMD_DEMO_MODE=true --set server.basePath=/reader --set ingress.enabled=true >/dev/null
+      helm template fmd3 charts/fmd3 --set networkPolicy.enabled=true --set priorityClassName=standard >/dev/null
     '';
     check.exec = ''
       set -euo pipefail
