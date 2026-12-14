@@ -4,10 +4,10 @@ global:
   imagePullSecrets: []
 
 image:
-  repository: ghcr.io/fmd-project-team/fmd3
+  repository: ghcr.io/julien-noblet/fmd3
   pullPolicy: IfNotPresent
-  tag: "0.1.0"
-  digest: ""
+  tag: "sha-b91055c"
+  digest: "sha256:8dddbe0ba0fc75ddfb514140886f53ddf73f71839f1f5040afa2d4b29e76e28d"
 
 server:
   replicaCount: 1
